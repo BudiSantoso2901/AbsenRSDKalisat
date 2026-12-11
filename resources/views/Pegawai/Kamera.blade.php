@@ -74,6 +74,38 @@
     color:#999;
 }
 
+#my_camera,
+#native_camera_box{
+    width:270px;
+    height:270px;
+    margin:auto;
+    padding:5px;
+
+    border-radius:16px;
+
+    background:linear-gradient(
+        135deg,
+        #ff2da6,
+        #c83fa8,
+        #28c76f
+    );
+
+    box-shadow:none;
+}
+
+#my_camera video,
+#native_camera_box video{
+    width:100%!important;
+    height:100%!important;
+
+    border-radius:11px;
+
+    object-fit:cover;
+    background:#000;
+
+    transform:scaleX(-1)!important;
+}
+
 
 /* =========================================================
    LOCATION
@@ -235,7 +267,8 @@
 
 @media(max-width:576px){
 
-    #my_camera{
+    #my_camera,
+    #native_camera_box{
         width:260px;
         height:260px;
     }
@@ -291,6 +324,12 @@
                  class="mb-4">
 
                 <div id="my_camera"></div>
+
+            {{-- Fallback kamera native  --}}
+            <div id="native_camera_box" style="display:none;">
+                <video id="native_video" autoplay playsinline muted></video>
+            </div>
+            <canvas id="native_canvas" style="display:none;"></canvas>
 
             </div>
 
@@ -1215,67 +1254,192 @@ btnReset.addEventListener(
    WEBCAM
 ========================================================= */
 
+let cameraMode = 'webcam'; // 'webcam' | 'native' | 'failed'
+let nativeStream = null;
+let isSwitchingToNative = false;
+
 function getCameraSize(){
-
     if(window.innerWidth <= 768){
+        return { width: 260, height: 260 };
+    }
+    return { width: 420, height: 420 };
+}
 
-        return {
+const camSize = getCameraSize();
 
-            width:260,
+function initCamera(){
 
-            height:260
-
-        };
-
+    // Kalau library webcam.js gagal load -> langsung fallback native
+    if(typeof Webcam === 'undefined'){
+        startNativeCamera();
+        return;
     }
 
-
-    return {
-
-        width:420,
-
-        height:420
-
-    };
-
-}
-
-
-const camSize =
-    getCameraSize();
-
-
-if(typeof Webcam !== 'undefined'){
-
     Webcam.set({
-
-        width:
-            camSize.width,
-
-        height:
-            camSize.height,
-
-        image_format:
-            'jpeg',
-
-        jpeg_quality:
-            85,
-
-        constraints:{
-
-            facingMode:
-                'user'
-
+        width: camSize.width,
+        height: camSize.height,
+        image_format: 'jpeg',
+        jpeg_quality: 85,
+        constraints: {
+            facingMode: 'user'
         }
-
     });
 
+    // Pasang listener error SEBELUM attach agar alert bawaan webcam.js tidak muncul
+    Webcam.on('error', function(err){
+        console.warn('Webcam.js error, pindah ke kamera native:', err);
+        startNativeCamera();
+    });
 
-    Webcam.attach(
-        '#my_camera'
-    );
+    Webcam.on('live', function(){
+        cameraMode = 'webcam';
 
+        // Ekstra pengaman buat iOS Safari yang kadang butuh atribut playsinline
+        const vid = document.querySelector('#my_camera video');
+        if(vid){
+            vid.setAttribute('playsinline', true);
+            vid.muted = true;
+        }
+    });
+
+    try{
+        Webcam.attach('#my_camera');
+    }catch(err){
+        console.warn('Webcam.attach gagal, pindah ke kamera native:', err);
+        startNativeCamera();
+    }
 }
+
+async function startNativeCamera(){
+    if(isSwitchingToNative || cameraMode === 'native') return;
+    isSwitchingToNative = true;
+
+    // Reset webcam.js agar tidak mengunci hardware kamera di iOS
+    try{
+        if(typeof Webcam !== 'undefined'){
+            Webcam.reset();
+        }
+    }catch(e){}
+
+    $('my_camera').style.display = 'none';
+    $('native_camera_box').style.display = 'block';
+
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+        cameraMode = 'failed';
+        isSwitchingToNative = false;
+        popupPesan(
+            'Browser tidak mendukung akses kamera. Pastikan dibuka lewat Safari/Chrome dengan HTTPS.',
+            'error'
+        );
+        return;
+    }
+
+    const video = $('native_video');
+
+    try{
+        // Coba kamera depan dulu
+        nativeStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'user' } },
+            audio: false
+        });
+    }catch(err1){
+        // Fallback kedua kalau iOS menolak constraint facingMode
+        try{
+            nativeStream = await navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: false
+            });
+        }catch(err2){
+            cameraMode = 'failed';
+            isSwitchingToNative = false;
+            console.error('Native camera gagal:', err2);
+
+            let pesan = 'Kamera gagal diakses (' + err2.name + '). ';
+            if(err2.name === 'NotAllowedError'){
+                pesan += 'Pastikan izin kamera di Safari sudah diizinkan.';
+            }else if(err2.name === 'NotReadableError'){
+                pesan += 'Tutup paksa Safari/Chrome lain yang masih membuka kamera lalu coba lagi.';
+            }else{
+                pesan += 'Coba tutup dan buka ulang browser di Safari.';
+            }
+
+            popupPesan(pesan, 'error');
+            return;
+        }
+    }
+
+    video.srcObject = nativeStream;
+    video.setAttribute('playsinline', true);
+    video.muted = true;
+
+    try{
+        await video.play();
+    }catch(e){
+        console.warn('Video play warning:', e);
+    }
+
+    cameraMode = 'native';
+    isSwitchingToNative = false;
+}
+
+// Helper capture tunggal untuk mode webcam.js maupun native
+function capturePhoto(callback){
+
+    if(cameraMode === 'webcam'){
+        try{
+            Webcam.snap(function(data){
+                callback(data || null);
+            });
+        }catch(e){
+            console.error('Webcam.snap error:', e);
+            callback(null);
+        }
+        return;
+    }
+
+    if(cameraMode === 'native'){
+        const video = $('native_video');
+        const canvas = $('native_canvas');
+
+        if(!video || !video.videoWidth || !video.videoHeight){
+            callback(null);
+            return;
+        }
+
+        // Batasi resolusi maksimal 720px agar ukuran file upload tetap ringan
+        const maxDim = 720;
+        let w = video.videoWidth;
+        let h = video.videoHeight;
+
+        if(w > maxDim || h > maxDim){
+            const ratio = Math.min(maxDim / w, maxDim / h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+        }
+
+        canvas.width = w;
+        canvas.height = h;
+
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, w, h);
+
+        const dataUri = canvas.toDataURL('image/jpeg', 0.85);
+        callback(dataUri);
+        return;
+    }
+
+    callback(null);
+}
+
+// Lepas lock kamera saat user keluar / refresh halaman (penting di iOS)
+window.addEventListener('pagehide', function(){
+    if(nativeStream){
+        nativeStream.getTracks().forEach(track => track.stop());
+        nativeStream = null;
+    }
+});
+
+initCamera();
 
 
 /* =========================================================
@@ -1351,99 +1515,54 @@ form.addEventListener(
 
         if(status === 'hadir'){
 
-            /*
-             * Jangan kirim keterangan
-             */
+            formData.delete('keterangan');
+            formData.delete('surat');
 
-            formData.delete(
-                'keterangan'
-            );
+            if(cameraMode === 'failed'){
 
-
-            /*
-             * Jangan kirim surat
-             */
-
-            formData.delete(
-                'surat'
-            );
-
-
-            /*
-             * CEK KAMERA
-             */
-
-            if(
-                typeof Webcam === 'undefined'
-            ){
-
-                isSubmitting =
-                    false;
-
+                isSubmitting = false;
 
                 popupPesan(
-                    'Kamera belum siap.',
+                    'Kamera belum siap. Coba klik Refresh Lokasi atau muat ulang halaman.',
                     'warning'
                 );
-
 
                 return;
 
             }
 
+            btnSubmit.disabled = true;
+            btnSubmit.innerHTML = '⏳ Mengambil foto...';
 
-            btnSubmit.disabled =
-                true;
+            capturePhoto(function(data){
 
+                if(!data){
 
-            btnSubmit.innerHTML =
-                '⏳ Mengambil foto...';
+                    isSubmitting = false;
+                    btnSubmit.disabled = false;
+                    btnSubmit.innerHTML =
+                        mode === 'kegiatan'
+                            ? '🚩 Absen Kegiatan'
+                            : '📷 Absen Sekarang';
 
-
-            Webcam.snap(
-                function(data){
-
-                    if(!data){
-
-                        isSubmitting =
-                            false;
-
-
-                        btnSubmit.disabled =
-                            false;
-
-
-                        btnSubmit.innerHTML =
-                            mode === 'kegiatan'
-                                ? '🚩 Absen Kegiatan'
-                                : '📷 Absen Sekarang';
-
-
-                        popupPesan(
-                            'Foto gagal diambil.',
-                            'error'
-                        );
-
-
-                        return;
-
-                    }
-
-
-                    formData.append(
-                        'foto',
-                        dataURItoBlob(data),
-                        'absen.jpg'
+                    popupPesan(
+                        'Foto gagal diambil. Pastikan kamera sudah tampil lalu coba lagi.',
+                        'error'
                     );
 
-
-                    kirim(
-                        formData
-                    );
+                    return;
 
                 }
-            );
 
+                formData.append(
+                    'foto',
+                    dataURItoBlob(data),
+                    'absen.jpg'
+                );
+
+                kirim(formData);
+
+            });
 
             return;
 
@@ -1517,10 +1636,8 @@ async function kirim(formData){
     const url =
         mode === 'kegiatan'
 
-            ? "{{ route('absensi.kegiatan') }}"
-
-            : "{{ route('absensi.store') }}";
-
+            ? "{{ route('absensi.kegiatan', [], false) }}"
+            : "{{ route('absensi.store', [], false) }}";
 
     btnSubmit.disabled =
         true;
@@ -1640,8 +1757,7 @@ async function kirim(formData){
 
         }
 
-        window.location.href = "{{ route('pegawai.dashboard') }}";
-
+        window.location.href = "{{ route('pegawai.dashboard', [], false) }}";
 
     }catch(error){
 
