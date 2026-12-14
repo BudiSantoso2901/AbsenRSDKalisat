@@ -1254,9 +1254,12 @@ btnReset.addEventListener(
    WEBCAM
 ========================================================= */
 
-let cameraMode = 'webcam'; // 'webcam' | 'native' | 'failed'
+let cameraMode = 'initializing'; // 'initializing' | 'webcam' | 'native' | 'failed'
 let nativeStream = null;
 let isSwitchingToNative = false;
+
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 function getCameraSize(){
     if(window.innerWidth <= 768){
@@ -1269,8 +1272,8 @@ const camSize = getCameraSize();
 
 function initCamera(){
 
-    // Kalau library webcam.js gagal load -> langsung fallback native
-    if(typeof Webcam === 'undefined'){
+    // Di iOS atau jika library webcam.js gagal load -> langsung pakai kamera native
+    if(isIOS || typeof Webcam === 'undefined'){
         startNativeCamera();
         return;
     }
@@ -1372,64 +1375,102 @@ async function startNativeCamera(){
     video.setAttribute('playsinline', true);
     video.muted = true;
 
+    cameraMode = 'native';
+    isSwitchingToNative = false;
+
     try{
-        await video.play();
+        const playPromise = video.play();
+        if(playPromise && typeof playPromise.catch === 'function'){
+            playPromise.catch(function(e){
+                console.warn('Video play warning:', e);
+            });
+        }
     }catch(e){
         console.warn('Video play warning:', e);
     }
-
-    cameraMode = 'native';
-    isSwitchingToNative = false;
 }
 
 // Helper capture tunggal untuk mode webcam.js maupun native
 function capturePhoto(callback){
+    let done = false;
+    const finish = function(result){
+        if(done) return;
+        done = true;
+        clearTimeout(timeoutId);
+        callback(result);
+    };
+
+    // Pengaman agar tombol tidak pernah stuck di "Mengambil foto..."
+    const timeoutId = setTimeout(function(){
+        console.warn('Capture foto timeout');
+        finish(null);
+    }, 5000);
 
     if(cameraMode === 'webcam'){
+        if(typeof Webcam === 'undefined' || !Webcam.loaded){
+            finish(null);
+            return;
+        }
         try{
             Webcam.snap(function(data){
-                callback(data || null);
+                finish(data && data.startsWith('data:image/') ? data : null);
             });
         }catch(e){
             console.error('Webcam.snap error:', e);
-            callback(null);
+            finish(null);
         }
         return;
     }
 
     if(cameraMode === 'native'){
-        const video = $('native_video');
-        const canvas = $('native_canvas');
+        try{
+            const video = $('native_video');
+            const canvas = $('native_canvas');
 
-        if(!video || !video.videoWidth || !video.videoHeight){
-            callback(null);
-            return;
+            if(!video || !video.videoWidth || !video.videoHeight){
+                finish(null);
+                return;
+            }
+
+            // Batasi resolusi maksimal 720px agar ukuran file upload tetap ringan
+            const maxDim = 720;
+            let w = video.videoWidth;
+            let h = video.videoHeight;
+
+            if(w > maxDim || h > maxDim){
+                const ratio = Math.min(maxDim / w, maxDim / h);
+                w = Math.round(w * ratio);
+                h = Math.round(h * ratio);
+            }
+
+            canvas.width = w;
+            canvas.height = h;
+
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, w, h);
+
+            const dataUri = canvas.toDataURL('image/jpeg', 0.85);
+            finish(dataUri && dataUri.startsWith('data:image/') ? dataUri : null);
+        }catch(e){
+            console.error('Native capture error:', e);
+            finish(null);
         }
-
-        // Batasi resolusi maksimal 720px agar ukuran file upload tetap ringan
-        const maxDim = 720;
-        let w = video.videoWidth;
-        let h = video.videoHeight;
-
-        if(w > maxDim || h > maxDim){
-            const ratio = Math.min(maxDim / w, maxDim / h);
-            w = Math.round(w * ratio);
-            h = Math.round(h * ratio);
-        }
-
-        canvas.width = w;
-        canvas.height = h;
-
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, w, h);
-
-        const dataUri = canvas.toDataURL('image/jpeg', 0.85);
-        callback(dataUri);
         return;
     }
 
-    callback(null);
+    finish(null);
 }
+
+// Restart stream native jika iOS mematikan kamera saat user pindah aplikasi
+document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'visible' && cameraMode === 'native'){
+        const ended = !nativeStream || nativeStream.getTracks().every(t => t.readyState === 'ended');
+        if(ended){
+            cameraMode = 'initializing';
+            startNativeCamera();
+        }
+    }
+});
 
 // Lepas lock kamera saat user keluar / refresh halaman (penting di iOS)
 window.addEventListener('pagehide', function(){
@@ -1554,11 +1595,29 @@ form.addEventListener(
 
                 }
 
-                formData.append(
-                    'foto',
-                    dataURItoBlob(data),
-                    'absen.jpg'
-                );
+                try{
+                    formData.append(
+                        'foto',
+                        dataURItoBlob(data),
+                        'absen.jpg'
+                    );
+                }catch(err){
+                    console.error('Konversi foto gagal:', err);
+
+                    isSubmitting = false;
+                    btnSubmit.disabled = false;
+                    btnSubmit.innerHTML =
+                        mode === 'kegiatan'
+                            ? '🚩 Absen Kegiatan'
+                            : '📷 Absen Sekarang';
+
+                    popupPesan(
+                        'Foto gagal diproses. Silakan coba lagi.',
+                        'error'
+                    );
+
+                    return;
+                }
 
                 kirim(formData);
 
