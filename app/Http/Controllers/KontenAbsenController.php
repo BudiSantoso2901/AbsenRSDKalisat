@@ -207,6 +207,60 @@ class KontenAbsenController extends Controller
         $ruangans = ruangan::get();
         return view('Pegawai.Tambah_konten', compact('ruangans'));
     }
+    private function simpanBuktiFile($file): string
+    {
+        $extension = strtolower($file->getClientOriginalExtension());
+        $filename = time() . '_' . bin2hex(random_bytes(5)) . '.' . $extension;
+        $directory = storage_path('app/public/absen_konten');
+        $destinationPath = $directory . '/' . $filename;
+
+        if (!file_exists($directory)) {
+            mkdir($directory, 0755, true);
+        }
+
+        // JPG/PNG dari Android atau hasil konversi HEIC iPhone
+        if (in_array($extension, ['png', 'jpg', 'jpeg'])) {
+            $manager = new ImageManager(new Driver());
+            $img = $manager->read($file->getRealPath());
+
+            if ($img->width() > 1200) {
+                $img->scale(width: 1200);
+            }
+
+            $webpFilename = pathinfo($filename, PATHINFO_FILENAME) . '.webp';
+            $webpPath = $directory . '/' . $webpFilename;
+
+            $img->toWebp(75)->save($webpPath);
+            clearstatcache(true, $webpPath);
+
+            if (file_exists($webpPath) && filesize($webpPath) < $file->getSize()) {
+                return 'absen_konten/' . $webpFilename;
+            }
+
+            if (file_exists($webpPath)) {
+                unlink($webpPath);
+            }
+
+            return $file->storeAs('absen_konten', $filename, 'public');
+        }
+
+        if (in_array($extension, ['gif', 'webp'])) {
+            $manager = new ImageManager(new Driver());
+            $img = $manager->read($file->getRealPath());
+
+            if ($img->width() > 1200) {
+                $img->scale(width: 1200);
+            }
+
+            $img->save($destinationPath, quality: 75);
+
+            return 'absen_konten/' . $filename;
+        }
+
+        // PDF / SVG
+        return $file->storeAs('absen_konten', $filename, 'public');
+    }
+
     public function store_konten_absen(Request $request)
     {
         $request->validate([
@@ -218,57 +272,9 @@ class KontenAbsenController extends Controller
             'id_ruangan' => 'nullable|exists:ruangans,id',
         ]);
 
-        $path = null;
-
-        if ($request->hasFile('bukti_foto')) {
-            $file = $request->file('bukti_foto');
-            $extension = strtolower($file->getClientOriginalExtension());
-            $filename = time() . '_' . uniqid() . '.' . $extension;
-            $destinationPath = storage_path('app/public/absen_konten/' . $filename);
-
-            if (!file_exists(storage_path('app/public/absen_konten'))) {
-                mkdir(storage_path('app/public/absen_konten'), 0755, true);
-            }
-
-            // JPG/PNG dari Android atau hasil konversi HEIC iPhone
-            if (in_array($extension, ['png', 'jpg', 'jpeg'])) {
-                $manager = new ImageManager(new Driver());
-                $img = $manager->read($file->getRealPath());
-
-                if ($img->width() > 1200) {
-                    $img->scale(width: 1200);
-                }
-
-                $webpFilename = pathinfo($filename, PATHINFO_FILENAME) . '.webp';
-                $webpPath = storage_path('app/public/absen_konten/' . $webpFilename);
-
-                $img->toWebp(75)->save($webpPath);
-                clearstatcache(true, $webpPath);
-
-                if (file_exists($webpPath) && filesize($webpPath) < $file->getSize()) {
-                    $path = 'absen_konten/' . $webpFilename;
-                } else {
-                    if (file_exists($webpPath)) {
-                        unlink($webpPath);
-                    }
-
-                    $path = $file->storeAs('absen_konten', $filename, 'public');
-                }
-
-            } elseif (in_array($extension, ['gif', 'webp'])) {
-                $manager = new ImageManager(new Driver());
-                $img = $manager->read($file->getRealPath());
-
-                $img->scale(width: 1200);
-                $img->save($destinationPath, quality: 75);
-
-                $path = 'absen_konten/' . $filename;
-
-            } else {
-                // PDF / SVG
-                $path = $file->storeAs('absen_konten', $filename, 'public');
-            }
-        }
+        $path = $request->hasFile('bukti_foto')
+            ? $this->simpanBuktiFile($request->file('bukti_foto'))
+            : null;
 
         absenkonten::create([
             'id_pegawai' => auth()->guard('pegawai')->id(),
@@ -283,6 +289,80 @@ class KontenAbsenController extends Controller
 
         return redirect()->route('pegawai.konten.index')
             ->with('success', 'Konten absen berhasil ditambahkan!');
+    }
+
+    public function create_konten_bulk()
+    {
+        $ruangans = ruangan::get();
+        return view('Pegawai.Tambah_konten_bulk', compact('ruangans'));
+    }
+
+    public function store_konten_bulk(Request $request)
+    {
+        $request->validate([
+            'tanggal' => [
+                'required',
+                'date',
+                'after_or_equal:' . now('Asia/Jakarta')->subDays(3)->format('Y-m-d'),
+                'before_or_equal:' . now('Asia/Jakarta')->format('Y-m-d'),
+            ],
+            'bukti_foto' => 'required|array|min:1|max:30',
+            'bukti_foto.*' => 'required|file|mimes:jpeg,jpg,png,webp,gif,svg,pdf|max:10240',
+            'link_fb' => 'nullable|url',
+            'link_ig' => 'nullable|url',
+            'link_tiktok' => 'nullable|url',
+            'id_ruangan' => 'nullable|exists:ruangans,id',
+        ]);
+
+        $pegawaiId = auth()->guard('pegawai')->id();
+        $savedPaths = [];
+
+        DB::beginTransaction();
+
+        try {
+            foreach ($request->file('bukti_foto') as $file) {
+                $path = $this->simpanBuktiFile($file);
+                $savedPaths[] = $path;
+
+                absenkonten::create([
+                    'id_pegawai' => $pegawaiId,
+                    'tanggal' => $request->tanggal,
+                    'bukti_foto' => $path,
+                    'link_fb' => $request->link_fb,
+                    'link_ig' => $request->link_ig,
+                    'link_tiktok' => $request->link_tiktok,
+                    'status_verifikasi' => 'pending',
+                    'id_ruangan' => $request->id_ruangan,
+                ]);
+            }
+
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+
+            foreach ($savedPaths as $savedPath) {
+                Storage::disk('public')->delete($savedPath);
+            }
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Gagal menyimpan bukti konten.',
+                ], 500);
+            }
+
+            return back()->withInput()->with('error', 'Gagal menyimpan bukti konten.');
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'uploaded' => count($savedPaths),
+            ]);
+        }
+
+        return redirect()->route('pegawai.konten.index')
+            ->with('success', count($savedPaths) . ' konten absen berhasil ditambahkan!');
     }
 
     public function update_konten(Request $request)
