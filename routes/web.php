@@ -120,6 +120,12 @@ Route::prefix('pegawai')
 
         Route::post('/absen-konten/store', [KontenAbsenController::class, 'store_konten_absen'])
             ->name('pegawai.konten.store');
+
+        Route::get('/absen-konten/bulk-josjis', [KontenAbsenController::class, 'create_konten_bulk'])
+            ->name('pegawai.konten.bulk.create');
+
+        Route::post('/absen-konten/bulk-josjis', [KontenAbsenController::class, 'store_konten_bulk'])
+            ->name('pegawai.konten.bulk.store');
         Route::post('/pegawai/konten/update', [KontenAbsenController::class, 'update_konten'])
             ->name('pegawai.konten.update');
         Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
