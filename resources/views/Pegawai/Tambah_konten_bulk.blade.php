@@ -148,7 +148,6 @@
                     <div class="mb-3">
                         <label class="form-label fw-semibold">Tanggal <span class="text-danger">*</span></label>
                         <input type="date" name="tanggal" id="tanggal" class="form-control"
-                            min="{{ now('Asia/Jakarta')->subDays(3)->format('Y-m-d') }}"
                             max="{{ now('Asia/Jakarta')->format('Y-m-d') }}" required>
                     </div>
 

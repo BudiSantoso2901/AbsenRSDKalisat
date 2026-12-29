@@ -303,7 +303,6 @@ class KontenAbsenController extends Controller
             'tanggal' => [
                 'required',
                 'date',
-                'after_or_equal:' . now('Asia/Jakarta')->subDays(3)->format('Y-m-d'),
                 'before_or_equal:' . now('Asia/Jakarta')->format('Y-m-d'),
             ],
             'bukti_foto' => 'required|array|min:1|max:30',
